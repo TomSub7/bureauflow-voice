@@ -11,6 +11,8 @@ including data frames, system frames, and control frames for audio, video, text,
 and LLM processing.
 """
 
+import asyncio
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import (
@@ -1132,15 +1134,29 @@ class FrameProcessorResumeUrgentFrame(SystemFrame):
 
 @dataclass
 class InterruptionFrame(SystemFrame):
-    """Frame indicating user started speaking (interruption detected).
+    """Frame pushed to interrupt the pipeline.
 
-    Emitted by the BaseInputTransport to indicate that a user has started
-    speaking (i.e. is interrupting). This is similar to
-    UserStartedSpeakingFrame except that it should be pushed concurrently
-    with other frames (so the order is not guaranteed).
+    This frame is used to interrupt the pipeline. For example, when a user
+    starts speaking to cancel any in-progress bot output. It can also be pushed
+    by any processor.
+
+    Parameters:
+        event: Optional event set when the frame has fully traversed the
+            pipeline.
+
     """
 
-    pass
+    event: Optional[asyncio.Event] = None
+
+    def complete(self):
+        """Signal that this interruption has been fully processed.
+
+        Called automatically when the frame reaches the pipeline sink, or
+        manually when the frame is consumed before reaching it (e.g. when
+        the user is muted).
+        """
+        if self.event:
+            self.event.set()
 
 
 @dataclass
@@ -1269,16 +1285,32 @@ class EmulateUserStoppedSpeakingFrame(SystemFrame):
 
 @dataclass
 class VADUserStartedSpeakingFrame(SystemFrame):
-    """Frame emitted when VAD definitively detects user started speaking."""
+    """Frame emitted when VAD definitively detects user started speaking.
 
-    pass
+    Parameters:
+        start_secs: The VAD start_secs duration that was used to confirm the user
+            started speaking. This represents the speech duration that had to
+            elapse before the VAD determined speech began.
+        timestamp: Wall-clock time when the VAD made its determination.
+    """
+
+    start_secs: float = 0.0
+    timestamp: float = field(default_factory=time.time)
 
 
 @dataclass
 class VADUserStoppedSpeakingFrame(SystemFrame):
-    """Frame emitted when VAD definitively detects user stopped speaking."""
+    """Frame emitted when VAD definitively detects user stopped speaking.
 
-    pass
+    Parameters:
+        stop_secs: The VAD stop_secs duration that was used to confirm the user
+            stopped speaking. This represents the silence duration that had to
+            elapse before the VAD determined speech ended.
+        timestamp: Wall-clock time when the VAD made its determination.
+    """
+
+    stop_secs: float = 0.0
+    timestamp: float = field(default_factory=time.time)
 
 
 @dataclass
@@ -1650,6 +1682,49 @@ class SpeechControlParamsFrame(SystemFrame):
     turn_params: Optional[BaseTurnParams] = None
 
 
+@dataclass
+class ServiceMetadataFrame(SystemFrame):
+    """Base metadata frame for services.
+
+    Broadcast by services at pipeline start to share service-specific
+    configuration and performance characteristics with downstream processors.
+
+    Parameters:
+        service_name: The name of the service broadcasting this metadata.
+    """
+
+    service_name: str
+
+
+@dataclass
+class STTMetadataFrame(ServiceMetadataFrame):
+    """Metadata from STT service.
+
+    Broadcast by STT services to inform downstream processors (like turn
+    strategies) about STT latency characteristics.
+
+    Parameters:
+        ttfs_p99_latency: Time to final segment P99 latency in seconds.
+            This is the expected time from when speech ends to when the
+            final transcript is received, at the 99th percentile.
+    """
+
+    ttfs_p99_latency: float
+
+
+@dataclass
+class RequestMetadataFrame(ControlFrame):
+    """Request services to re-emit their metadata frames.
+
+    Used by ServiceSwitcher when switching active services to ensure
+    downstream processors receive updated metadata from the newly active service.
+    Services that receive this frame should re-push their metadata frame
+    (e.g., STTMetadataFrame for STT services).
+    """
+
+    pass
+
+
 #
 # Task frames
 #
@@ -1720,15 +1795,19 @@ class StopTaskFrame(TaskFrame):
 
 @dataclass
 class InterruptionTaskFrame(TaskFrame):
-    """Frame indicating the bot should be interrupted.
+    """Frame indicating the pipeline should be interrupted.
 
-    Emitted when the bot should be interrupted. This will mainly cause the
-    same actions as if the user interrupted except that the
-    UserStartedSpeakingFrame and UserStoppedSpeakingFrame won't be generated.
-    This frame should be pushed upstream.
+    This frame should be pushed upstream to indicate the pipeline should be
+    interrupted. The pipeline task converts this into an `InterruptionFrame` and
+    sends it downstream. The `event` is passed to the `InterruptionFrame` so it
+    can signal when the interruption has fully traversed the pipeline.
+
+    Parameters:
+        event: Optional event passed to the corresponding `InterruptionFrame`.
+
     """
 
-    pass
+    event: Optional[asyncio.Event] = None
 
 
 @dataclass
