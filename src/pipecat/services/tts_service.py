@@ -210,6 +210,7 @@ class TTSService(AIService):
 
         self._processing_text: bool = False
         self._streaming_text_log: str = ""
+        self._aggregation_logged: bool = False
 
         self._register_event_handler("on_connected")
         self._register_event_handler("on_disconnected")
@@ -438,6 +439,9 @@ class TTSService(AIService):
             and not isinstance(frame, InterimTranscriptionFrame)
             and not isinstance(frame, TranscriptionFrame)
         ):
+            if self._aggregate_sentences and not self._aggregation_logged:
+                await self.start_text_aggregation_metrics()
+                self._aggregation_logged = True
             await self._process_text_frame(frame)
         elif isinstance(frame, InterruptionFrame):
             await self._handle_interruption(frame, direction)
@@ -451,7 +455,11 @@ class TTSService(AIService):
             # Flush any remaining text (including text waiting for lookahead)
             remaining = await self._text_aggregator.flush()
             if remaining:
+                # If this is the first (and only) sentence, stop the aggregation metric.
+                await self.stop_text_aggregation_metrics()
                 await self._push_tts_frames(AggregatedTextFrame(remaining.text, remaining.type))
+
+            self._aggregation_logged = False
 
             # Log accumulated streamed text and emit aggregated usage metric.
             if self._streaming_text_log:
@@ -574,6 +582,7 @@ class TTSService(AIService):
     async def _handle_interruption(self, frame: InterruptionFrame, direction: FrameDirection):
         self._processing_text = False
         self._streaming_text_log = ""
+        self._aggregation_logged = False
         await self._text_aggregator.handle_interruption()
         for filter in self._text_filters:
             await filter.handle_interruption()
@@ -603,7 +612,8 @@ class TTSService(AIService):
             async for aggregate in self._text_aggregator.aggregate(frame.text):
                 text = aggregate.text
                 aggregated_by = aggregate.type
-                logger.trace(f"Pushing TTS frames for text: {text}, {aggregated_by}")
+                # Stop the aggregation metric on the first sentence only.
+                await self.stop_text_aggregation_metrics()
                 await self._push_tts_frames(
                     AggregatedTextFrame(text, aggregated_by), includes_inter_frame_spaces
                 )
