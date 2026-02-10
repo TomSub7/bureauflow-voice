@@ -258,10 +258,11 @@ class CartesiaTTSService(AudioContextWordTTSService):
             aggregate_sentences: Whether to aggregate sentences within the TTSService.
             **kwargs: Additional arguments passed to the parent service.
         """
-        # Aggregating sentences still gives cleaner-sounding results and fewer
-        # artifacts than streaming one word at a time. On average, waiting for a
-        # full sentence should only "cost" us 15ms or so with GPT-4o or a Llama
-        # 3 model, and it's worth it for the better audio quality.
+        # By default, we aggregate sentences before sending to TTS. This adds
+        # ~200-300ms of latency per sentence (waiting for the sentence-ending
+        # punctuation token from the LLM). Setting aggregate_sentences=False
+        # streams tokens directly, which reduces latency. Streaming quality
+        # is good but less tested than sentence aggregation.
         #
         # We also don't want to automatically push LLM response text frames,
         # because the context aggregators will add them to the LLM context even
@@ -599,7 +600,10 @@ class CartesiaTTSService(AudioContextWordTTSService):
         Yields:
             Frame: Audio frames containing the synthesized speech.
         """
-        logger.debug(f"{self}: Generating TTS [{text}]")
+        if self._aggregate_sentences:
+            logger.debug(f"{self}: Generating TTS [{text}]")
+        else:
+            logger.trace(f"{self}: Generating TTS [{text}]")
 
         try:
             if not self._websocket or self._websocket.state is State.CLOSED:
@@ -615,7 +619,9 @@ class CartesiaTTSService(AudioContextWordTTSService):
 
             try:
                 await self._get_websocket().send(msg)
-                await self.start_tts_usage_metrics(text)
+                # Usage metrics are aggregated at flush time when streaming tokens.
+                if self._aggregate_sentences:
+                    await self.start_tts_usage_metrics(text)
             except Exception as e:
                 yield ErrorFrame(error=f"Unknown error occurred: {e}")
                 yield TTSStoppedFrame()

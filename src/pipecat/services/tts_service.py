@@ -209,6 +209,7 @@ class TTSService(AIService):
         self._stop_frame_queue: asyncio.Queue = asyncio.Queue()
 
         self._processing_text: bool = False
+        self._streaming_text_log: str = ""
 
         self._register_event_handler("on_connected")
         self._register_event_handler("on_disconnected")
@@ -452,6 +453,12 @@ class TTSService(AIService):
             if remaining:
                 await self._push_tts_frames(AggregatedTextFrame(remaining.text, remaining.type))
 
+            # Log accumulated streamed text and emit aggregated usage metric.
+            if self._streaming_text_log:
+                logger.debug(f"{self}: Generating TTS [{self._streaming_text_log}]")
+                await self.start_tts_usage_metrics(self._streaming_text_log)
+                self._streaming_text_log = ""
+
             # Reset aggregator state
             self._processing_text = False
             if isinstance(frame, LLMFullResponseEndFrame):
@@ -566,6 +573,7 @@ class TTSService(AIService):
 
     async def _handle_interruption(self, frame: InterruptionFrame, direction: FrameDirection):
         self._processing_text = False
+        self._streaming_text_log = ""
         await self._text_aggregator.handle_interruption()
         for filter in self._text_filters:
             await filter.handle_interruption()
@@ -584,7 +592,7 @@ class TTSService(AIService):
         if not self._aggregate_sentences:
             text = frame.text
             includes_inter_frame_spaces = frame.includes_inter_frame_spaces
-            aggregated_by = "token"
+            aggregated_by = AggregationType.TOKEN
 
             if text:
                 logger.trace(f"Pushing TTS frames for text: {text}, {aggregated_by}")
@@ -625,7 +633,15 @@ class TTSService(AIService):
         # or when we received an LLMFullResponseEndFrame
         self._processing_text = True
 
-        await self.start_processing_metrics()
+        # Accumulate text for a single debug log at flush time when streaming tokens.
+        if not self._aggregate_sentences:
+            self._streaming_text_log += text
+
+        # Skip per-token processing metrics when streaming. The per-token
+        # processing time is just websocket send overhead (~0.1ms) and not
+        # meaningful. TTFB captures the important timing for streaming TTS.
+        if self._aggregate_sentences:
+            await self.start_processing_metrics()
 
         # Process all filters.
         for filter in self._text_filters:
@@ -633,7 +649,8 @@ class TTSService(AIService):
             text = await filter.filter(text)
 
         if not text.strip():
-            await self.stop_processing_metrics()
+            if self._aggregate_sentences:
+                await self.stop_processing_metrics()
             return
 
         # To support use cases that may want to know the text before it's spoken, we
@@ -657,7 +674,8 @@ class TTSService(AIService):
         prepared_text = self._prepare_text_for_tts(transformed_text)
         await self.process_generator(self.run_tts(prepared_text))
 
-        await self.stop_processing_metrics()
+        if self._aggregate_sentences:
+            await self.stop_processing_metrics()
 
         if self._push_text_frames:
             # In TTS services that support word timestamps, the TTSTextFrames
