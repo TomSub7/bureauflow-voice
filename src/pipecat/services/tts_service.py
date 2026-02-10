@@ -9,6 +9,7 @@
 import asyncio
 import uuid
 from abc import abstractmethod
+from dataclasses import dataclass
 from typing import (
     Any,
     AsyncGenerator,
@@ -57,6 +58,17 @@ from pipecat.utils.text.base_text_aggregator import BaseTextAggregator
 from pipecat.utils.text.base_text_filter import BaseTextFilter
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 from pipecat.utils.time import seconds_to_nanoseconds
+
+
+@dataclass
+class TTSContext:
+    """Context information for a TTS request.
+
+    Attributes:
+        append_to_context: Whether this TTS output should be appended to the conversation context.
+    """
+
+    append_to_context: bool = True
 
 
 class TTSService(AIService):
@@ -210,7 +222,7 @@ class TTSService(AIService):
         self._stop_frame_queue: asyncio.Queue = asyncio.Queue()
 
         self._processing_text: bool = False
-        self._tts_contexts: Dict[str, dict] = {}
+        self._tts_contexts: Dict[str, TTSContext] = {}
 
         self._register_event_handler("on_connected")
         self._register_event_handler("on_disconnected")
@@ -675,11 +687,11 @@ class TTSService(AIService):
 
         # Create context ID and store metadata
         context_id = str(uuid.uuid4())
-        self._tts_contexts[context_id] = {
-            "append_to_context": append_tts_text_to_context
+        self._tts_contexts[context_id] = TTSContext(
+            append_to_context=append_tts_text_to_context
             if append_tts_text_to_context is not None
-            else True,
-        }
+            else True
+        )
 
         # Apply any final text preparation (e.g., trailing space)
         prepared_text = self._prepare_text_for_tts(transformed_text)
@@ -855,7 +867,7 @@ class WordTTSService(TTSService):
                 frame.context_id = context_id
                 # Look up append_to_context from context metadata
                 if context_id in self._tts_contexts:
-                    frame.append_to_context = self._tts_contexts[context_id]["append_to_context"]
+                    frame.append_to_context = self._tts_contexts[context_id].append_to_context
             if frame:
                 last_pts = frame.pts
                 await self.push_frame(frame)
