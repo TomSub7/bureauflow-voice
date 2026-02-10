@@ -115,6 +115,7 @@ class LmntTTSService(InterruptibleTTSService):
         }
         self._started = False
         self._receive_task = None
+        self._context_id: Optional[str] = None
 
     def can_generate_metrics(self) -> bool:
         """Check if this service can generate processing metrics.
@@ -237,6 +238,7 @@ class LmntTTSService(InterruptibleTTSService):
             await self.push_error(error_msg=f"Error disconnecting from LMNT: {e}", exception=e)
         finally:
             self._started = False
+            self._context_id = None
             self._websocket = None
             await self._call_event_handler("on_disconnected")
 
@@ -254,9 +256,6 @@ class LmntTTSService(InterruptibleTTSService):
 
     async def _receive_messages(self):
         """Receive messages from LMNT websocket."""
-        # Note: context_id is not available in this method since it's not passed through WebSocket messages
-        # Audio frames will not have context_id set in this streaming implementation.
-        # But the TTSTextFrame will have the context_id, because they will be pushed by the TTSService
         async for message in self._get_websocket():
             if isinstance(message, bytes):
                 # Raw audio data
@@ -265,6 +264,7 @@ class LmntTTSService(InterruptibleTTSService):
                     audio=message,
                     sample_rate=self.sample_rate,
                     num_channels=1,
+                    context_id=self._context_id,
                 )
                 await self.push_frame(frame)
             else:
@@ -298,6 +298,8 @@ class LmntTTSService(InterruptibleTTSService):
             try:
                 if not self._started:
                     await self.start_ttfb_metrics()
+                    # Store context_id for use in _receive_messages
+                    self._context_id = context_id
                     yield TTSStartedFrame(context_id=context_id)
                     self._started = True
 

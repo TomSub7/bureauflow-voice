@@ -97,6 +97,7 @@ class DeepgramTTSService(WebsocketTTSService):
         self.set_voice(voice)
 
         self._receive_task = None
+        self._context_id: Optional[str] = None
 
     def can_generate_metrics(self) -> bool:
         """Check if the service can generate metrics.
@@ -211,6 +212,7 @@ class DeepgramTTSService(WebsocketTTSService):
             logger.error(f"{self} exception: {e}")
             await self.push_error(ErrorFrame(error=f"{self} error: {e}"))
         finally:
+            self._context_id = None
             self._websocket = None
             await self._call_event_handler("on_disconnected")
 
@@ -238,14 +240,11 @@ class DeepgramTTSService(WebsocketTTSService):
 
     async def _receive_messages(self):
         """Receive and process messages from Deepgram WebSocket."""
-        # Note: context_id is not available in this method since it's not passed through WebSocket messages
-        # Audio frames will not have context_id set in this streaming implementation.
-        # But the TTSTextFrame will have the context_id, because they will be pushed by the TTSService
         async for message in self._get_websocket():
             if isinstance(message, bytes):
                 # Binary message contains audio data
                 await self.stop_ttfb_metrics()
-                frame = TTSAudioRawFrame(message, self.sample_rate, 1)
+                frame = TTSAudioRawFrame(message, self.sample_rate, 1, context_id=self._context_id)
                 await self.push_frame(frame)
             elif isinstance(message, str):
                 # Text message contains metadata or control messages
@@ -307,6 +306,8 @@ class DeepgramTTSService(WebsocketTTSService):
             await self.start_tts_usage_metrics(text)
 
             yield TTSStartedFrame(context_id=context_id)
+            # Store context_id for use in _receive_messages
+            self._context_id = context_id
 
             # Send text message to Deepgram
             # Note: We don't send Flush here - that should only be sent when the
