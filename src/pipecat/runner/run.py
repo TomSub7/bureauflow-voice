@@ -63,6 +63,10 @@ To run locally:
 - Daily (direct, testing only): `python bot.py -d`
 - Telephony: `python bot.py -t twilio -x your_username.ngrok.io`
 - Exotel: `python bot.py -t exotel` (no proxy needed, but ngrok connection to HTTP 7860 is required)
+
+Cross-origin browser access is limited to the local runner by default. Set
+``PIPECAT_CORS_ORIGINS`` to a comma-separated list of origins to allow other
+clients. A wildcard origin is accepted only without credentials.
 """
 
 import argparse
@@ -153,6 +157,50 @@ def _get_bot_module():
     )
 
 
+def _cors_middleware_kwargs(args: argparse.Namespace) -> Dict[str, Any]:
+    """Build CORS settings that do not combine a wildcard origin with credentials.
+
+    Origins are read from the comma-separated ``PIPECAT_CORS_ORIGINS``
+    environment variable. When it is unset, only the local development
+    origins for this runner's port are allowed and credentials stay enabled.
+
+    If the configured list contains ``*``, credentials are turned off. Browsers
+    reject credentialed requests to a wildcard origin, and reflecting every
+    origin while allowing credentials would expose the runner to any site.
+
+    Args:
+        args: Parsed runner arguments. ``port`` selects the default localhost
+            origins.
+
+    Returns:
+        Keyword arguments for ``CORSMiddleware``.
+    """
+    port = getattr(args, "port", RUNNER_PORT)
+    configured = os.environ.get("PIPECAT_CORS_ORIGINS", "").strip()
+    if configured:
+        origins = [origin.strip() for origin in configured.split(",") if origin.strip()]
+    else:
+        origins = [
+            f"http://localhost:{port}",
+            f"http://127.0.0.1:{port}",
+        ]
+
+    allow_credentials = True
+    if "*" in origins:
+        logger.warning(
+            "PIPECAT_CORS_ORIGINS contains '*'; credentialed cross-origin requests are disabled."
+        )
+        origins = ["*"]
+        allow_credentials = False
+
+    return {
+        "allow_origins": origins,
+        "allow_credentials": allow_credentials,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+    }
+
+
 async def _run_telephony_bot(websocket: WebSocket, args: argparse.Namespace):
     """Run a bot for telephony transports."""
     bot_module = _get_bot_module()
@@ -168,13 +216,7 @@ def _create_server_app(args: argparse.Namespace):
     """Create FastAPI app with transport-specific routes."""
     app = FastAPI()
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    app.add_middleware(CORSMiddleware, **_cors_middleware_kwargs(args))
 
     # Set up transport-specific routes
     if args.transport == "webrtc":
